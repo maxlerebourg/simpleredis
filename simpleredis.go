@@ -1,5 +1,5 @@
 // Package simpleredis implements utility routines for interacting.
-// It supports currently the following operations: GET, SET, DELETE,
+// It supports currently the following operations: GET, MGET, SET, DELETE,
 // and support timetoleave for keys.
 package simpleredis
 
@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/textproto"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,11 +24,13 @@ const (
 
 // A redisCmd is used to communicate with redis at low level using commands.
 type redisCmd struct {
-	Command  string
-	Name     string
-	Data     []byte
-	Duration int64
-	Error    error
+	Command   string
+	Name      string
+	Names     []string
+	Data      []byte
+	MultiData [][]byte
+	Duration  int64
+	Error     error
 }
 
 // A SimpleRedis is used to communicate with redis.
@@ -124,6 +127,14 @@ func (sr *SimpleRedis) askRedis(cmd redisCmd, channel chan redisCmd) redisCmd {
 				return redisCmd{Data: read}
 			}
 		}
+	case "MGET":
+		params := [][]byte{[]byte("MGET")}
+		for _, name := range cmd.Names {
+			params = append(params, []byte(name))
+		}
+		data := genRedisArray(params...)
+		send(writer, "mget", data)
+		return readMGet(reader)
 	}
 	return redisCmd{Error: fmt.Errorf(RedisIssue)}
 }
@@ -133,6 +144,51 @@ func (sr *SimpleRedis) Init(host, pass, database string) {
 	sr.host = host
 	sr.pass = pass
 	sr.database = database
+}
+
+func readMGet(reader *textproto.Reader) redisCmd {
+	for {
+		select {
+		case <-time.After(time.Second * 1):
+			return redisCmd{Error: fmt.Errorf(RedisTimeout)}
+		default:
+			header, err := reader.ReadLineBytes()
+			if err != nil {
+				return redisCmd{Error: fmt.Errorf(RedisUnreachable)}
+			}
+			str := string(header)
+			if strings.Contains(str, "-NOAUTH") {
+				return redisCmd{Error: fmt.Errorf(RedisNoAuth)}
+			}
+			if !strings.HasPrefix(str, "*") {
+				return redisCmd{Error: fmt.Errorf(RedisIssue)}
+			}
+			count, err := strconv.Atoi(str[1:])
+			if err != nil || count < 0 {
+				return redisCmd{Error: fmt.Errorf(RedisIssue)}
+			}
+			out := make([][]byte, count)
+			for i := 0; i < count; i++ {
+				bulk, err := reader.ReadLineBytes()
+				if err != nil {
+					return redisCmd{Error: fmt.Errorf(RedisUnreachable)}
+				}
+				line := string(bulk)
+				if line == "$-1" {
+					continue
+				}
+				if !strings.HasPrefix(line, "$") {
+					return redisCmd{Error: fmt.Errorf(RedisIssue)}
+				}
+				value, err := reader.ReadLineBytes()
+				if err != nil {
+					return redisCmd{Error: fmt.Errorf(RedisUnreachable)}
+				}
+				out[i] = value
+			}
+			return redisCmd{MultiData: out}
+		}
+	}
 }
 
 // Get fetches the value for key name in redis.
@@ -147,6 +203,24 @@ func (sr *SimpleRedis) Get(name string) ([]byte, error) {
 		return nil, resp.Error
 	}
 	return resp.Data, nil
+}
+
+// MGet fetches the values for the given keys in one Redis MGET.
+// Missing keys are a nil entry (not RedisMiss). The slice matches names.
+func (sr *SimpleRedis) MGet(names []string) ([][]byte, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	cmd := redisCmd{
+		Command: "MGET",
+		Names:   names,
+	}
+	channel := make(chan redisCmd)
+	resp := sr.askRedis(cmd, channel)
+	if resp.Error != nil {
+		return nil, resp.Error
+	}
+	return resp.MultiData, nil
 }
 
 // Set updates the value for key name in redis with value data for duration.

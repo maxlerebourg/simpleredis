@@ -1,5 +1,5 @@
 // Package simpleredis implements utility routines for interacting.
-// It supports currently the following operations: GET, MGET, SET, DELETE,
+// It supports currently the following operations: GET, MGET, SET, SET NX, INCR, DELETE,
 // and support timetoleave for keys.
 package simpleredis
 
@@ -106,6 +106,35 @@ func (sr *SimpleRedis) MGet(names []string) ([][]byte, error) {
 func (sr *SimpleRedis) Set(name string, data []byte, duration int64) error {
 	_, err := sr.exec([]byte("SET"), []byte(name), data, []byte("EX"), []byte(strconv.FormatInt(duration, 10)))
 	return err
+}
+
+// SetNX sets key name to data for duration only when the key does not exist yet,
+// and reports whether it did. It is atomic, so callers can use it as a lease.
+func (sr *SimpleRedis) SetNX(name string, data []byte, duration int64) (bool, error) {
+	_, err := sr.exec([]byte("SET"), []byte(name), data, []byte("NX"), []byte("EX"), []byte(strconv.FormatInt(duration, 10)))
+	if errors.Is(err, errMiss) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Incr increments the integer stored at key name, starting from 0 when it does not exist, and returns the new value.
+func (sr *SimpleRedis) Incr(name string) (int64, error) {
+	values, err := sr.exec([]byte("INCR"), []byte(name))
+	if err != nil {
+		return 0, err
+	}
+	if len(values) != 1 {
+		return 0, errIssue
+	}
+	value, err := strconv.ParseInt(string(values[0]), 10, 64)
+	if err != nil {
+		return 0, errIssue
+	}
+	return value, nil
 }
 
 // Del removes the key name in redis.

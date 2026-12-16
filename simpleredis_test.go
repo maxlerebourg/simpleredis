@@ -58,13 +58,34 @@ func (f *fakeRedis) serve(conn net.Conn) {
 				io.WriteString(conn, bulk(f.store, name))
 			}
 		case "SET":
+			if _, exists := f.store[args[1]]; exists && hasArg(args[3:], "NX") {
+				io.WriteString(conn, "$-1\r\n")
+				break
+			}
 			f.store[args[1]] = args[2]
 			io.WriteString(conn, "+OK\r\n")
+		case "INCR":
+			current, err := strconv.ParseInt(f.store[args[1]], 10, 64)
+			if _, exists := f.store[args[1]]; exists && err != nil {
+				io.WriteString(conn, "-ERR value is not an integer or out of range\r\n")
+				break
+			}
+			f.store[args[1]] = strconv.FormatInt(current+1, 10)
+			fmt.Fprintf(conn, ":%d\r\n", current+1)
 		default:
 			io.WriteString(conn, "+OK\r\n")
 		}
 		f.mu.Unlock()
 	}
+}
+
+func hasArg(args []string, want string) bool {
+	for _, arg := range args {
+		if arg == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeRedis) connections() int {
@@ -430,5 +451,59 @@ func TestNonRESPReplyIsAnIssue(t *testing.T) {
 
 	if _, err := redis.Get("a"); err == nil || err.Error() != RedisIssue {
 		t.Fatalf("Get against a non-RESP reply = %v, want %s", err, RedisIssue)
+	}
+}
+
+func TestSetNXOnlySetsAMissingKey(t *testing.T) {
+	fake, addr := startFakeRedis(t, map[string]string{})
+	var redis SimpleRedis
+	redis.Init(addr, "", "")
+
+	won, err := redis.SetNX("lease", []byte("first"), 5)
+	if err != nil || !won {
+		t.Fatalf("first SetNX = %v, %v, want true, nil", won, err)
+	}
+	won, err = redis.SetNX("lease", []byte("second"), 5)
+	if err != nil || won {
+		t.Fatalf("second SetNX = %v, %v, want false, nil", won, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if got := fake.store["lease"]; got != "first" {
+		t.Fatalf("lease = %q, want %q", got, "first")
+	}
+}
+
+func TestSetNXReturnsReplyError(t *testing.T) {
+	addr := startStaticRedis(t, "-ERR invalid expire time in 'set' command\r\n")
+	var redis SimpleRedis
+	redis.Init(addr, "", "")
+
+	won, err := redis.SetNX("lease", []byte("t"), 0)
+	if err == nil || won {
+		t.Fatalf("SetNX = %v, %v, want false and the reply error", won, err)
+	}
+}
+
+func TestIncrCountsFromZero(t *testing.T) {
+	_, addr := startFakeRedis(t, map[string]string{})
+	var redis SimpleRedis
+	redis.Init(addr, "", "")
+
+	for want := int64(1); want <= 3; want++ {
+		got, err := redis.Incr("version")
+		if err != nil || got != want {
+			t.Fatalf("Incr = %d, %v, want %d, nil", got, err, want)
+		}
+	}
+}
+
+func TestIncrOnANonIntegerIsAnError(t *testing.T) {
+	_, addr := startFakeRedis(t, map[string]string{"version": "not a number"})
+	var redis SimpleRedis
+	redis.Init(addr, "", "")
+
+	if _, err := redis.Incr("version"); err == nil {
+		t.Fatal("Incr on a non-integer value returned no error")
 	}
 }

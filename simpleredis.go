@@ -1,5 +1,5 @@
 // Package simpleredis implements utility routines for interacting.
-// It supports currently the following operations: GET, MGET, SET, SET NX, DELETE,
+// It supports currently the following operations: GET, SET, SET NX, DELETE,
 // and support timetoleave for keys.
 package simpleredis
 
@@ -67,29 +67,7 @@ func (sr *SimpleRedis) Init(host, pass, database string) {
 
 // Get fetches the value for key name in redis.
 func (sr *SimpleRedis) Get(name string) ([]byte, error) {
-	values, err := sr.exec("GET", name)
-	if err != nil {
-		return nil, err
-	}
-	if len(values) != 1 {
-		return nil, errIssue
-	}
-	return values[0], nil
-}
-
-// MGet fetches the values for keys names in redis, nil where a key is missing.
-func (sr *SimpleRedis) MGet(names []string) ([][]byte, error) {
-	if len(names) == 0 {
-		return nil, nil
-	}
-	values, err := sr.exec(append([]string{"MGET"}, names...)...)
-	if err != nil {
-		return nil, err
-	}
-	if len(values) != len(names) {
-		return nil, errIssue
-	}
-	return values, nil
+	return sr.exec("GET", name)
 }
 
 // Set updates the value for key name in redis with value data for duration.
@@ -114,21 +92,21 @@ func (sr *SimpleRedis) Del(name string) error {
 	return err
 }
 
-func (sr *SimpleRedis) exec(args ...string) ([][]byte, error) {
+func (sr *SimpleRedis) exec(args ...string) ([]byte, error) {
 	conn, reused, err := sr.borrow()
 	if err != nil {
 		return nil, err
 	}
-	values, err := conn.do(args...)
+	value, err := conn.do(args...)
 	sr.release(conn, err)
 	if reused && err == errUnreachable { // redis closed this idle connection: retry once on a new one
 		if conn, err = sr.dial(); err != nil {
 			return nil, err
 		}
-		values, err = conn.do(args...)
+		value, err = conn.do(args...)
 		sr.release(conn, err)
 	}
-	return values, err
+	return value, err
 }
 
 func (sr *SimpleRedis) borrow() (*pooledConn, bool, error) {
@@ -202,7 +180,7 @@ func (c *pooledConn) close() {
 	_ = c.netConn.Close()
 }
 
-func (c *pooledConn) do(args ...string) ([][]byte, error) {
+func (c *pooledConn) do(args ...string) ([]byte, error) {
 	if err := c.netConn.SetDeadline(time.Now().Add(ioTimeout)); err != nil {
 		return nil, errUnreachable
 	}
@@ -216,67 +194,7 @@ func (c *pooledConn) do(args ...string) ([][]byte, error) {
 	return readReply(c.reader)
 }
 
-func readReply(reader *bufio.Reader) ([][]byte, error) {
-	line, err := readLine(reader)
-	if err != nil {
-		return nil, err
-	}
-	switch line[0] {
-	case '+', ':':
-		return [][]byte{line[1:]}, nil
-	case '-':
-		return nil, replyError(string(line[1:]))
-	case '$':
-		value, err := readBulk(reader, line)
-		if err != nil {
-			return nil, err
-		}
-		if value == nil {
-			return nil, errMiss
-		}
-		return [][]byte{value}, nil
-	case '*':
-		count, err := strconv.Atoi(string(line[1:]))
-		if err != nil || count < 0 {
-			return nil, errIssue
-		}
-		values := make([][]byte, count)
-		for i := range values {
-			head, err := readLine(reader)
-			if err != nil {
-				return nil, err
-			}
-			value, err := readBulk(reader, head)
-			if err != nil {
-				return nil, err
-			}
-			values[i] = value
-		}
-		return values, nil
-	}
-	return nil, errIssue
-}
-
-// readBulk reads the bulk string announced by head, nil when it is missing.
-func readBulk(reader *bufio.Reader, head []byte) ([]byte, error) {
-	if head[0] != '$' {
-		return nil, errIssue
-	}
-	length, err := strconv.Atoi(string(head[1:]))
-	if err != nil {
-		return nil, errIssue
-	}
-	if length < 0 {
-		return nil, nil
-	}
-	data := make([]byte, length+2)
-	if _, err = io.ReadFull(reader, data); err != nil {
-		return nil, ioError(err)
-	}
-	return data[:length], nil
-}
-
-func readLine(reader *bufio.Reader) ([]byte, error) {
+func readReply(reader *bufio.Reader) ([]byte, error) {
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
 		return nil, ioError(err)
@@ -284,7 +202,27 @@ func readLine(reader *bufio.Reader) ([]byte, error) {
 	if len(line) < 3 || line[len(line)-2] != '\r' {
 		return nil, errIssue
 	}
-	return line[:len(line)-2], nil
+	text := line[1 : len(line)-2]
+	switch line[0] {
+	case '+', ':':
+		return text, nil
+	case '-':
+		return nil, replyError(string(text))
+	case '$':
+		length, err := strconv.Atoi(string(text))
+		if err != nil {
+			return nil, errIssue
+		}
+		if length < 0 {
+			return nil, errMiss
+		}
+		data := make([]byte, length+2)
+		if _, err = io.ReadFull(reader, data); err != nil {
+			return nil, ioError(err)
+		}
+		return data[:length], nil
+	}
+	return nil, errIssue
 }
 
 func replyError(text string) error {

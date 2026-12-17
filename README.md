@@ -1,5 +1,5 @@
 # simpleredis
-Minimal go redis with only `get`, `mget`, `set`, `setnx` and `delete` operation.  
+Minimal go redis with only `get`, `set`, `setnx` and `delete` operation.  
 It supports password authentication with redis.
 With **NO** external dependencies.
 

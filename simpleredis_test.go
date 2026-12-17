@@ -52,11 +52,6 @@ func (f *fakeRedis) serve(conn net.Conn) {
 		switch args[0] {
 		case "GET":
 			io.WriteString(conn, bulk(f.store, args[1]))
-		case "MGET":
-			fmt.Fprintf(conn, "*%d\r\n", len(args)-1)
-			for _, name := range args[1:] {
-				io.WriteString(conn, bulk(f.store, name))
-			}
 		case "SET":
 			if _, exists := f.store[args[1]]; exists && hasArg(args[3:], "NX") {
 				io.WriteString(conn, "$-1\r\n")
@@ -227,56 +222,6 @@ func TestValueWithNewlinesSurvives(t *testing.T) {
 	}
 }
 
-func TestMGetHitsMissesAndEmpty(t *testing.T) {
-	fake, addr := startFakeRedis(t, map[string]string{"a": "t", "c": "f"})
-	var redis SimpleRedis
-	redis.Init(addr, "", "")
-
-	got, err := redis.MGet([]string{"a", "b", "c"})
-	if err != nil {
-		t.Fatalf("MGet: %v", err)
-	}
-	if len(got) != 3 {
-		t.Fatalf("MGet returned %d values, want 3", len(got))
-	}
-	if string(got[0]) != "t" || got[1] != nil || string(got[2]) != "f" {
-		t.Fatalf("MGet = %q, want [t <nil> f]", got)
-	}
-
-	empty, err := redis.MGet(nil)
-	if empty != nil || err != nil {
-		t.Fatalf("MGet(nil) = %v, %v, want nil, nil", empty, err)
-	}
-	if fake.connections() != 1 {
-		t.Fatalf("MGet opened %d connections, want 1", fake.connections())
-	}
-}
-
-func TestMGetKeepsValuesWithNewlinesAligned(t *testing.T) {
-	index := "10.0.0.0/8\n192.168.0.0/16"
-	_, addr := startFakeRedis(t, map[string]string{"range-index": index, "a": "t", "c": "f"})
-	var redis SimpleRedis
-	redis.Init(addr, "", "")
-
-	got, err := redis.MGet([]string{"range-index", "a", "c"})
-	if err != nil {
-		t.Fatalf("MGet: %v", err)
-	}
-	if string(got[0]) != index || string(got[1]) != "t" || string(got[2]) != "f" {
-		t.Fatalf("MGet = %q, want [%q t f]", got, index)
-	}
-}
-
-func TestMGetRejectsShortReply(t *testing.T) {
-	addr := startStaticRedis(t, "*2\r\n$1\r\nt\r\n$1\r\nf\r\n")
-	var redis SimpleRedis
-	redis.Init(addr, "", "")
-
-	if _, err := redis.MGet([]string{"a", "b", "c"}); err == nil || err.Error() != RedisIssue {
-		t.Fatalf("MGet with 2 values for 3 keys = %v, want %s", err, RedisIssue)
-	}
-}
-
 func TestRejectedAuthIsReturned(t *testing.T) {
 	addr := startStaticRedis(t, "-NOAUTH Authentication required.\r\n")
 	var redis SimpleRedis
@@ -317,9 +262,6 @@ func TestUnreachableHost(t *testing.T) {
 
 	if _, err := redis.Get("a"); err == nil || err.Error() != RedisUnreachable {
 		t.Fatalf("Get = %v, want %s", err, RedisUnreachable)
-	}
-	if _, err := redis.MGet([]string{"a"}); err == nil || err.Error() != RedisUnreachable {
-		t.Fatalf("MGet = %v, want %s", err, RedisUnreachable)
 	}
 }
 

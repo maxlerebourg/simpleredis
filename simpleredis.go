@@ -1,5 +1,5 @@
 // Package simpleredis implements utility routines for interacting.
-// It supports currently the following operations: GET, MGET, SET, SET NX, INCR, DELETE,
+// It supports currently the following operations: GET, MGET, SET, SET NX, DELETE,
 // and support timetoleave for keys.
 package simpleredis
 
@@ -119,22 +119,6 @@ func (sr *SimpleRedis) SetNX(name string, data []byte, duration int64) (bool, er
 		return false, err
 	}
 	return true, nil
-}
-
-// Incr increments the integer stored at key name, starting from 0 when it does not exist, and returns the new value.
-func (sr *SimpleRedis) Incr(name string) (int64, error) {
-	values, err := sr.exec([]byte("INCR"), []byte(name))
-	if err != nil {
-		return 0, err
-	}
-	if len(values) != 1 {
-		return 0, errIssue
-	}
-	value, err := strconv.ParseInt(string(values[0]), 10, 64)
-	if err != nil {
-		return 0, errIssue
-	}
-	return value, nil
 }
 
 // Del removes the key name in redis.

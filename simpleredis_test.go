@@ -332,11 +332,9 @@ func TestStaleConnectionIsRetried(t *testing.T) {
 		t.Fatalf("first Get: %v", err)
 	}
 
-	redis.pool.mu.Lock()
 	for _, conn := range redis.pool.idle {
 		conn.close()
 	}
-	redis.pool.mu.Unlock()
 
 	got, err := redis.Get("hit")
 	if err != nil {
@@ -370,8 +368,8 @@ func TestCopiesShareOnePool(t *testing.T) {
 	if first == second {
 		t.Fatal("a client and its copy borrowed the same connection")
 	}
-	redis.release(first, true)
-	copied.release(second, true)
+	redis.release(first, nil)
+	copied.release(second, nil)
 }
 
 func TestUninitializedClientIsUnreachable(t *testing.T) {
